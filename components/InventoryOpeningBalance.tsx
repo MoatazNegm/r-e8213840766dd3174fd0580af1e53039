@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { dataService } from '../services/dataService';
 import { useLanguage } from '../contexts/LanguageContext';
-import { NO_SUPPLIER, lotKey, matchesSearch, supplierStock, openingLineFor, isolate, qtyForms, matchesShown } from '../utils/lotView';
+import { NO_SUPPLIER, lotKey, matchesSearch, openingLineFor, isolate, qtyForms, matchesShown, round3 } from '../utils/lotView';
+import { supplierChoices, shownStock, openingTotals, onHandAfter } from '../utils/openingFigures';
 
 // R50 (user request 2026-12-17): Inventory > Opening Balance. The inventory keeper enters the parts he already holds before starting
 // with the app, part by part (part number, description, cost, price, quantity), with a review step before saving, like Finance >
@@ -44,7 +45,7 @@ export const InventoryOpeningBalance: React.FC<{ refreshKey?: number; onChanged?
   };
   // supplier list and stock lots: the lines still show when either cannot be read
   const loadSupplierData = async () => {
-    try { const list = await dataService.getSuppliers(); setSuppliers(Array.isArray(list) ? list : []); } catch (e: any) { setError(errText(e)); }
+    try { const list = await dataService.getSuppliers(); setSuppliers(supplierChoices(list)); } catch (e: any) { setError(errText(e)); }
     try { const inv = await dataService.getInventory(); setStock(Array.isArray(inv) ? inv : []); setStockError(''); } catch (e: any) { setStock([]); setStockError(errText(e)); }
   };
   useEffect(() => { load(); loadSupplierData(); }, [refreshKey]);
@@ -75,7 +76,7 @@ export const InventoryOpeningBalance: React.FC<{ refreshKey?: number; onChanged?
       const key = form.partNumber.trim().toLowerCase();
       const inv: any[] = await dataService.getInventory();
       const row = (Array.isArray(inv) ? inv : []).find(i => i && String(i.sku ?? '').trim().toLowerCase() === key);
-      if (row) setStockRow({ sku: String(row.sku), onHand: Number(row.quantityInStock ?? row.quantity) || 0, reserved: Number(row.quantityReserved) || 0, unit: String(row.unit || 'pcs') });
+      if (row) setStockRow({ sku: String(row.sku), onHand: round3(row.quantityInStock ?? row.quantity), reserved: round3(row.quantityReserved), unit: String(row.unit || 'pcs') });
     } catch { /* the review still opens; the server decides */ }
     setReview(true);
   };
@@ -124,11 +125,7 @@ export const InventoryOpeningBalance: React.FC<{ refreshKey?: number; onChanged?
   const query = search.trim().toLowerCase();
   const rows = data.lines
     .filter(l => !supplierFilter || lotKey(l) === supplierFilter)
-    .map((l): OpeningLine => {
-      if (!supplierFilter) return l;
-      const own = supplierStock(stock.find(i => i && i.id === l.inventoryItemId), supplierFilter);
-      return { ...l, onHand: own ? own.onHand : null, reserved: own ? own.reserved : null };
-    })
+    .map((l): OpeningLine => ({ ...l, ...shownStock(l, stock, supplierFilter) }))
     .filter(l => {
       const name = supplierName(l.supplierId, l.supplierName);
       const used = [`Used: ${l.lockReason ?? ''}`, `مستخدم: ${l.lockReason ?? ''}`];
@@ -139,11 +136,7 @@ export const InventoryOpeningBalance: React.FC<{ refreshKey?: number; onChanged?
           `${l.user}, ${new Date(l.date).toLocaleDateString()}`, l.editedBy ? [`edited by ${l.editedBy}`, `عدّله ${l.editedBy}`] : [],
           l.locked ? used : ['Opening, unused', 'افتتاحي، غير مستخدم']]);
     });
-  const totals = !supplierFilter && !query ? data.totals : {
-    lines: rows.length,
-    quantity: rows.reduce((n, l) => n + (Number(l.quantity) || 0), 0),
-    cost: rows.reduce((n, l) => n + (Number(l.cost) || 0) * (Number(l.quantity) || 0), 0),
-  };
+  const totals = !supplierFilter && !query ? { ...data.totals, quantity: round3(data.totals.quantity) } : openingTotals(rows);
   // the supplier list, plus suppliers named on lines that are no longer in it
   const filterOptions = new Map<string, string>(suppliers.map(x => [x.id, String(x.name)]));
   data.lines.forEach(l => { if (l.supplierId && !filterOptions.has(l.supplierId)) filterOptions.set(l.supplierId, supplierName(l.supplierId, l.supplierName)); });
@@ -184,7 +177,7 @@ export const InventoryOpeningBalance: React.FC<{ refreshKey?: number; onChanged?
             <div data-testid="r50-review-box" className="md:col-span-6 p-4 bg-blue-50 rounded-2xl text-sm space-y-2">
               <div>{L('Add to stock', 'إضافة للمخزون')}: <b>{form.quantity.trim()} {form.unit.trim() || 'pcs'}</b> {L('of', 'من')} <b>{form.partNumber.trim()}</b> ({form.description.trim()}) {L('at cost', 'بتكلفة')} <b>{money(Number(form.cost))}</b>, {L('price', 'سعر')} <b>{money(Number(form.price))}</b> = {L('stock value', 'قيمة المخزون')} <b>{money(Number(form.cost) * Number(form.quantity))}</b></div>
               <div data-testid="r50-review-supplier">{L('Supplier', 'المورد')}: <b><bdi>{supplierName(form.supplierId)}</bdi></b></div>
-              {stockRow && <div data-testid="r50-review-onhand" className="text-amber-700 text-xs font-bold">{L(`This part is already in stock: ${stockRow.onHand} ${stockRow.unit} on hand (${stockRow.reserved} reserved). The quantity is ADDED to it: ${stockRow.onHand + (Number(form.quantity) || 0)} on hand after saving. Do not enter units already counted.`, `هذا الصنف موجود بالمخزون بالفعل: ${stockRow.onHand} ${stockRow.unit} متاح بالمخزن (${stockRow.reserved} محجوز). تُضاف الكمية إليه: ${stockRow.onHand + (Number(form.quantity) || 0)} بعد الحفظ. لا تُدخل وحدات محسوبة بالفعل.`)}</div>}
+              {stockRow && <div data-testid="r50-review-onhand" className="text-amber-700 text-xs font-bold">{L(`This part is already in stock: ${stockRow.onHand} ${stockRow.unit} on hand (${stockRow.reserved} reserved). The quantity is ADDED to it: ${onHandAfter(stockRow.onHand, form.quantity)} on hand after saving. Do not enter units already counted.`, `هذا الصنف موجود بالمخزون بالفعل: ${stockRow.onHand} ${stockRow.unit} متاح بالمخزن (${stockRow.reserved} محجوز). تُضاف الكمية إليه: ${onHandAfter(stockRow.onHand, form.quantity)} بعد الحفظ. لا تُدخل وحدات محسوبة بالفعل.`)}</div>}
               {existing && <div className="text-amber-700 text-xs">{L('This part already has an opening line; edit that line instead.', 'لهذا الصنف سطر رصيد افتتاحي بالفعل؛ عدّل ذلك السطر.')}</div>}
               <div className="flex gap-2">
                 <button data-testid="r50-confirm" type="button" disabled={busy} onClick={save} className="px-6 py-3 bg-emerald-600 text-white rounded-xl text-[10px] font-black uppercase tracking-widest disabled:opacity-50">{L('Confirm and save (step 2 of 2)', 'تأكيد وحفظ (الخطوة 2 من 2)')}</button>
